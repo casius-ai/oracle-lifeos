@@ -31,6 +31,8 @@ for assistant in "${targets[@]}"; do
     if [[ -e "$HOME/$relative" || -L "$HOME/$relative" ]]; then action=Overwrite; fi
     printf '%s: ~/%s/SKILL.md and bundled scripts, SQL and templates\n' "$action" "$relative"
 done
+printf '%s\n' 'Bundle includes handover_graph.py, memory_store.py, sql/03_memory_user.sql and pyproject.toml.'
+printf '%s\n' 'Dependencies are not installed. From the installed bundle: python -m pip install ".[graph]" or ".[all]" (memory/all need Python 3.11+).'
 if "$dry_run"; then printf '%s\n' 'Dry run: no files changed'; exit 0; fi
 if [[ ! -t 0 ]]; then printf '%s\n' 'Interactive confirmation required; use --dry-run to preview' >&2; exit 2; fi
 read -r -p 'Type install to approve these installations and overwrites: ' approval
@@ -50,6 +52,8 @@ for assistant in "${targets[@]}"; do
     mkdir -p "$destination"
     [[ ! -L "$destination/SKILL.md" ]] || { printf '%s\n' 'Refusing a symlink skill file' >&2; exit 2; }
     cp "$root/oracle-lifeos/SKILL.md" "$destination/SKILL.md"
+    [[ ! -L "$destination/pyproject.toml" ]] || { printf '%s\n' 'Refusing a symlink metadata file' >&2; exit 2; }
+    cp "$root/pyproject.toml" "$destination/pyproject.toml"
     for directory in scripts sql templates; do
         mkdir -p "$destination/$directory"
         # Copy tracked starter source only, never caches, credentials or a vault.

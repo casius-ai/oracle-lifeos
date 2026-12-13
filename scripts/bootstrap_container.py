@@ -15,10 +15,21 @@ from preflight import detect_runtime
 
 ROOT = Path(__file__).resolve().parents[1]
 # After the first approved pull, pin ORACLE_IMAGE to the verified image digest.
-DEFAULT_IMAGE = "container-registry.oracle.com/database/free:latest"
+DEFAULT_IMAGE = "gvenzl/oracle-free:23.26.4"
 CONTAINER = "oracle-lifeos"
 VOLUME = "oracle-lifeos-data"
 LABEL = "org.oracle-lifeos.starter"
+
+
+def image_password_variable(image: str) -> str:
+    """Select the administrator-password contract, including digest-pinned images."""
+    repository = image.partition("@")[0].partition(":")[0]
+    if repository in {"gvenzl/oracle-free", "docker.io/gvenzl/oracle-free",
+                      "index.docker.io/gvenzl/oracle-free"}:
+        return "ORACLE_PASSWORD"
+    if repository == "container-registry.oracle.com/database/free":
+        return "ORACLE_PWD"
+    raise ValueError("Use gvenzl/oracle-free or container-registry.oracle.com/database/free")
 
 
 def credentials(path: Path) -> dict:
@@ -80,7 +91,13 @@ def main(argv=None) -> int:
     parser.add_argument("--timeout", type=float, default=900)
     args = parser.parse_args(argv)
     image = os.environ.get("ORACLE_IMAGE", DEFAULT_IMAGE)
+    try:
+        password_variable = image_password_variable(image)
+    except ValueError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     print(f"Preview: image {image}; container {CONTAINER}; volume {VOLUME}")
+    print(f"Administrator password variable: {password_variable}; PDB: FREEPDB1")
     print("Binding: 127.0.0.1:1521:1521; credentials: .env (0600); no vault is created")
     if args.dry_run:
         print("Dry run: no files, volumes, containers or images changed")
@@ -111,10 +128,11 @@ def main(argv=None) -> int:
             run_command([engine, "pull", image])
             run_command([engine, "volume", "create", VOLUME])
             # The secret value is inherited through the environment, never placed in argv.
-            environment = dict(os.environ, ORACLE_PWD=values["ORACLE_ADMIN_PASSWORD"])
+            environment = dict(os.environ)
+            environment[password_variable] = values["ORACLE_ADMIN_PASSWORD"]
             run_command([engine, "run", "-d", "--name", CONTAINER, "--label", LABEL + "=true",
                          "-p", "127.0.0.1:1521:1521", "-v", VOLUME + ":/opt/oracle/oradata",
-                         "-e", "ORACLE_PWD", image], environment=environment)
+                         "-e", password_variable, image], environment=environment)
         with wait_ready(values, args.timeout) as connection:
             from lifeos_db import sql_statements
             with connection.cursor() as cursor:

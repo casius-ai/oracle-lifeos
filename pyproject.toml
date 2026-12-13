@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "oracle-lifeos"
-version = "0.1.0"
+version = "0.2.0"
 description = "Human-approved project memory with Oracle AI Database 26ai Free"
 requires-python = ">=3.10"
 dependencies = ["oracledb>=2.0"]
@@ -12,6 +12,9 @@ license = "MIT"
 
 [project.optional-dependencies]
 dev = ["pytest>=7"]
+graph = ["langgraph>=1.0", "langgraph-oracledb>=1.0", "langchain-oracledb>=1.7"]
+memory = ["oracleagentmemory>=26.11.0"]
+all = ["langgraph>=1.0", "langgraph-oracledb>=1.0", "langchain-oracledb>=1.7", "oracleagentmemory>=26.11.0"]
 
 [tool.setuptools]
 packages = []

@@ -134,6 +134,15 @@ class LifeOSStore:
             tx.proposal_status(proposal_id, "approved")
             tx.audit(project["project_id"], "proposal_approved", {"proposal_id": proposal_id})
 
+    def reject_proposal(self, proposal_id: str) -> None:
+        """Reject a pending proposal without changing the project."""
+        with self.backend.transaction() as tx:
+            proposal = tx.proposal(proposal_id, lock=True)
+            if proposal["status"] != "pending":
+                raise Refused("Only pending proposals can be rejected")
+            tx.proposal_status(proposal_id, "rejected")
+            tx.audit(proposal["project_id"], "proposal_rejected", {"proposal_id": proposal_id})
+
     def apply_proposal(self, proposal_id: str) -> str:
         with self.backend.transaction() as tx:
             proposal = tx.proposal(proposal_id, lock=True)
@@ -324,6 +333,7 @@ def main(argv=None) -> int:
     approve.add_argument("proposal_id")
     approve.add_argument("--yes", action="store_true", help="Explicit TTY bypass for tests; removes human approval friction")
     commands.add_parser("apply-proposal").add_argument("proposal_id")
+    commands.add_parser("reject-proposal").add_argument("proposal_id")
     merge = commands.add_parser("merge-projects")
     merge.add_argument("source")
     merge.add_argument("target")
@@ -353,6 +363,9 @@ def main(argv=None) -> int:
             elif args.command == "approve-proposal":
                 store.approve_proposal(args.proposal_id, yes=args.yes)
                 print("Approved; project unchanged")
+            elif args.command == "reject-proposal":
+                store.reject_proposal(args.proposal_id)
+                print("Rejected; project unchanged")
             elif args.command == "apply-proposal":
                 result = store.apply_proposal(args.proposal_id)
                 print(result)

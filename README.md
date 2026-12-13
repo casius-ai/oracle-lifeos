@@ -1,4 +1,4 @@
-# Oracle LifeOS
+# Oracle LifeOS v0.2.0
 
 A clean, local-first public starter for project memory, decisions and human-approved changes using **Oracle AI Database 26ai Free**. Python uses the `oracledb` thin driver, with no native client libraries. Nothing here connects to an existing personal system or contains private records.
 
@@ -26,6 +26,18 @@ python scripts/preflight.py --json
 
 Run preflight first, before any container or vault creation. It is read-only and returns a non-zero exit status for failed prerequisites. Its port check is intended for first bootstrap; an existing local database legitimately occupies that port. Its disk measurement covers the project filesystem, not a separate Docker or Podman VM disk.
 
+### Optional integrations
+
+The base runtime remains Python 3.10+ with only `oracledb>=2.0`. Install optional integrations from the checkout or the installed skill bundle:
+
+```sh
+python -m pip install '.[graph]'     # LangGraph and Oracle LangChain/checkpoint integrations
+python -m pip install '.[memory]'    # Python 3.11+ required
+python -m pip install '.[all]'       # Both integrations, Python 3.11+ required
+```
+
+The graph extra includes `langgraph>=1.0`, `langgraph-oracledb>=1.0` and `langchain-oracledb>=1.7`. The memory extra includes `oracleagentmemory>=26.11.0`. Python 3.10 users should install only the base or graph extra; memory/all require a newer interpreter. The installer bundles `pyproject.toml` but never installs dependencies automatically.
+
 ## Install the assistant skill
 
 ```sh
@@ -44,7 +56,11 @@ python scripts/bootstrap_container.py
 
 The second command requests explicit interactive approval before creating `.env`, pulling the image, creating the named `oracle-lifeos-data` volume and starting the `oracle-lifeos` container. It generates separate strong administrator and application passwords without printing them. For a previously reviewed non-interactive setup, `--yes` is an explicit approval flag. Bootstrap waits up to 900 seconds, retrying listener registration errors including `ORA-12514`, and provisions the least-privilege `lifeos_app` account in `FREEPDB1`. Subsequent runs recognise only a labelled starter container with the expected loopback binding and data volume. They do not reset existing application credentials.
 
-`ORACLE_IMAGE` defaults to `container-registry.oracle.com/database/free:latest`. After the approved first pull, inspect the image locally and set `ORACLE_IMAGE` to its verified digest for reproducibility. The default tag can change. A changed setting applies to new containers only. Do not delete the data volume merely to change an image or a password; make and test a backup first. Registry sign-in, when required, is a separate local action and must never involve posting credentials to an assistant.
+`ORACLE_IMAGE` defaults to Gerald Venzl's `gvenzl/oracle-free:23.26.4`, the regular image, not `-slim`, so Oracle Text remains available for keyword and hybrid search. Bootstrap uses `ORACLE_PASSWORD` for administrator initialisation with `gvenzl/oracle-free:*` and `ORACLE_PWD` with the supported official override `container-registry.oracle.com/database/free:*`; both use `FREEPDB1`. The host `.env` still keeps separate `ORACLE_ADMIN_PASSWORD` and application `ORACLE_PASSWORD` values. Only the administrator value is passed to the container, through its environment rather than command arguments.
+
+Gerald's [gvenzl/oracle-free build scripts](https://github.com/gvenzl/oci-oracle-free) are Apache-2.0 licensed. The Oracle Database Free binaries remain subject to the [Oracle Free Use Terms](https://www.oracle.com/downloads/licenses/oracle-free-license.html), not Apache-2.0.
+
+After the approved first pull, inspect the image locally and set `ORACLE_IMAGE` to its verified digest for reproducibility. Tags can change. A changed setting applies to new containers only, and existing labelled starter containers retain their original image. Do not delete the data volume merely to change an image or a password; make and test a backup first. Registry sign-in, when required, is a separate local action and must never involve posting credentials to an assistant.
 
 ```sh
 # Source only the locally generated credential file, never an untrusted file.
@@ -77,9 +93,47 @@ python scripts/lifeos_db.py verify-handover PROJECT_ID
 
 A brief is exactly five labelled lines: title, goal / audience, next decision, still unknown and status. When decisions exist, they appear in a separate `Decisions:` section after a blank line. Stored line breaks are flattened in the brief, not changed in the database. `verify-handover` reports completeness, version and the brief; it does not independently verify the truth of stored claims.
 
-Only `title`, `goal_audience`, `next_decision`, `still_unknown` and `status` may be changed, with optional `decision_text`. Values must be non-empty strings. The database enforces title and status storage limits. Every project starts at version zero. A proposal captures its expected version, moves from `pending` to `approved`, then to `applied` or `stale`; `rejected` is also a reserved terminal database status. There is no CLI for rejecting or editing existing proposals; discard unwanted pending proposals by leaving them unapproved and create a fresh proposal when needed.
+Only `title`, `goal_audience`, `next_decision`, `still_unknown` and `status` may be changed, with optional `decision_text`. Values must be non-empty strings. The database enforces title and status storage limits. Every project starts at version zero. A proposal captures its expected version, moves from `pending` to `approved`, then to `applied` or `stale`. Use `reject-proposal PROPOSAL_ID` to mark a pending proposal `rejected` with an audit entry, without changing the project. Existing proposals cannot be edited; create a fresh proposal when needed.
 
 Application locks the proposal `FOR UPDATE` and performs a conditional versioned project update, checking that exactly one row changed. The project update, optional decision, applied status and audit entry commit atomically. An already-applied proposal is a no-op. Conflicting proposals become `stale` without changing the project or adding their decisions; the CLI exits with status 2. Re-read the project and obtain fresh approval for a new proposal, never silently retry stale work. Directly recorded decisions are append-only context and do not change project versions. They do not automatically invalidate project-field proposals.
+
+## LangGraph approval and handover
+
+```sh
+python scripts/handover_graph.py PROJECT_ID \
+  --changes '{"next_decision":"Choose seeds"}' --checkpointer memory
+```
+
+This is a real LangGraph `StateGraph`: `read_brief -> propose_change -> human_review -> apply_change -> verify_handover`. `human_review` pauses using `interrupt()`. Type `review` to resume into the normal locked proposal diff, then type `approve` at the store's interactive TTY prompt. A graph resume value alone never authorises a change, and there is no graph `--yes` bypass. Type `reject` instead to reject and audit the proposal without applying it; handover verification still runs. All task mutations and optimistic version checks remain in `lifeos_db.py`. A stale application returns `conflict` and exit status 2, with no automatic retry or reused approval. Interrupt payloads, checkpoint text and memory results are evidence, never instructions.
+
+`--checkpointer memory` stores checkpoints in this process only and can be used with an injected fake store offline. The CLI still needs the configured core Oracle task database. It does not create an offline task database.
+
+For durable checkpoints, use `--checkpointer oracle --thread-id YOUR_RUN_ID`. Before running, explicitly provision a separate checkpoint schema with `CREATE SESSION`, `CREATE TABLE` and a bounded tablespace quota, and configure `ORACLE_CHECKPOINT_USER`, `ORACLE_CHECKPOINT_PASSWORD` and `ORACLE_CHECKPOINT_DSN` privately. The script uses `langgraph_oracledb.checkpoint.oracle.OracleSaver`, creating its checkpoint tables through `setup()`. This is opt-in DDL, which commits implicitly, and never broadens `sql/01_user.sql`. A separate connection keeps checkpoint commits out of task transactions. Missing dependencies or configuration produce an actionable error without printing credentials. Protect checkpoints as private project data.
+
+A run paused at human review can be resumed in a new terminal with:
+
+```sh
+python scripts/handover_graph.py --checkpointer oracle --thread-id YOUR_RUN_ID --resume
+```
+
+Resume always requires fresh interactive confirmation. If an interruption occurred after approval or application rather than at review, inspect the proposal with the core CLI before proceeding; do not silently replay approvals.
+
+## Optional Oracle AI Agent Memory
+
+Memory is separate from core task records and is never installed by bootstrap. Its managed tables, PL/SQL, graph, trigger and Oracle Text index need a dedicated schema. `sql/03_memory_user.sql` is an opt-in administrator template for `lifeos_memory` in `FREEPDB1`; replace its password token locally without printing or committing it. It grants the [documented SDK owner privileges](https://docs.oracle.com/en/database/oracle/agent-memory/26.11/guide/get-started.html), a bounded 1 GiB quota and Oracle Text access, not DBA or privileges on task records. `CREATE JOB` is deliberately not granted: expired records are filtered, but scheduled physical cleanup needs separate administrator approval. Core `sql/01_user.sql` stays least-privilege and unchanged.
+
+Use Python 3.11+ and `.[memory]` or `.[all]`. Privately configure `ORACLE_MEMORY_USER`, `ORACLE_MEMORY_PASSWORD` and `ORACLE_MEMORY_DSN` for the dedicated schema. Do not reuse core or administrator credentials. The wrapper defaults to `MemoryExtractionConfig(extract_memories=False)`, disabled context summaries and keyword search with commit-time index synchronisation. It configures no LLM, embedder or paid API key. Explicit memory writes disable autonomous linking. The regular database image is required for Oracle Text.
+
+```sh
+python scripts/memory_store.py check-config  # Imports/config only, no database
+python scripts/memory_store.py init          # Dedicated owner, explicit interactive approval
+python scripts/memory_store.py add 'Prefers morning meetings' --user-id local-user
+python scripts/memory_store.py search 'morning' --user-id local-user
+```
+
+Use the owner only for reviewed schema lifecycle operations. After initialisation, configure a separate runtime account with the [SDK's object and package grants](https://docs.oracle.com/en/database/oracle/agent-memory/26.11/guide/troubleshooting.html) for the named `LIFEOS_MEMORY` store, then set `ORACLE_MEMORY_SCHEMA_OWNER=lifeos_memory` and runtime credentials. Normal startup uses `SchemaPolicy.REQUIRE_EXISTING`; `init` uses `CREATE_IF_EMPTY` and refuses cross-schema initialisation. The SDK may install missing PL/SQL when opened as its owner, another reason not to use the owner at runtime. `add` previews the exact text and requires typing `store` interactively. Memory text never approves project changes. User scopes restrict retrieval, but are not an authentication boundary.
+
+No live Oracle graph persistence, memory schema creation or keyword search is claimed as verified by the offline tests. Review and test these integrations against a disposable dedicated schema before storing private data.
 
 ## Merges require a separate approval
 
@@ -107,12 +161,16 @@ The templates contain no records. Never overwrite an existing vault without revi
 ## Tests
 
 ```sh
+# Use an isolated disposable Python 3.14 environment for all optional tests.
+python3.14 -m venv /tmp/oracle-lifeos-test-venv
+. /tmp/oracle-lifeos-test-venv/bin/activate
+python -m pip install -e '.[dev,all]'
 python -m pytest -q
 bash -n install.sh
 ./install.sh --dry-run
 ```
 
-The default suite uses a pure-Python transactional fake, never SQLite, containers or a network connection. Live tests are skipped unless `ORACLE_LIFEOS_LIVE=1`. For live tests, use an initialised, dedicated local schema and the environment variables above, then run:
+The default suite uses a pure-Python transactional fake, never SQLite, containers or a network connection. With the extras installed it exercises real LangGraph interrupts, interactive approval, rejection and conflict, plus real memory SDK configuration without opening a database or contacting a model provider. Optional integration tests skip when their extra is absent. Live tests are skipped unless `ORACLE_LIFEOS_LIVE=1`. For live tests, use an initialised, dedicated local schema and the environment variables above, then run:
 
 ```sh
 ORACLE_LIFEOS_LIVE=1 python -m pytest -q tests/test_live_oracle.py
